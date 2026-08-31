@@ -1,0 +1,11 @@
+[package]
+name = "joint-traversal"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+lto = true
+
+[dependencies]
+rayon = "1.12.0"
+rug = "1.30.0"
