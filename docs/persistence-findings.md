@@ -85,6 +85,50 @@ kills.
   (death certificates), 9-runs absorb borrows (local nonzero certificates).
   The bi-infinite all-9s word is a fixed point of ×9.
 
+### 2.4 Every multiplier generates rules: the general framework
+
+Nothing above is special to 9. For **any** integer m, N → m·N is a finite-state
+transducer on decimal digits (state = carry, bounded by m−1), so "contains a 0
+within t applications of ×m" is a regular property and the same ∀-carry
+certification + antidictionary extraction runs mechanically. In stencil terms,
+m's base-10 expansion convolves N's digits: ×9 = shift minus identity
+(differences), ×8 = 10N − 2N (differences with doubling), ×11 = 10N + N
+(adjacent sums — the schoolbook trick), ×99/×101 = banded 3-tap stencils.
+
+One-step antidictionaries per single-digit multiplier (zeroless words):
+
+| m | rules | λ (survivor growth) | note |
+|---|-------|---------------------|------|
+| 2 | 4     | 8.53                | loosest; mirror of ×5 (2·5 = 10) |
+| 5 | 4     | 8.53                | |
+| 3 | 9     | 8.27                | |
+| 4 | 17    | 8.27                | |
+| 6 | 30    | 8.19                | |
+| 7 | 42    | 8.04                | |
+| 8 | 52    | 8.14                | gcd(8,10)=2: half the carry states forbid nothing, the rest forbid two digits |
+| 9 | 63    | **8.00**            | gcd(9,10)=1: bijective digit map, exactly one forbidden successor per state — the tightest |
+
+Rule count and rule strength don't track each other (×8 has more words than ×7
+but a looser language); what matters is forbidden-transition mass per state,
+governed by the multiplicative structure of m mod 10.
+
+For persistence the relevant multipliers are the digits themselves: appending
+digit d to a candidate multiplies its product by d, so the multiplier monoid is
+the 7-smooth numbers 2^a·3^b·5^c·7^d — and the products P live in the same
+monoid. The whole investigation is the antidictionary functor applied to the
+7-smooth monoid acting on base-10 strings.
+
+**Direction-complete certificates.** In the SEN lattice, ×9 rules certify death
+along the n-axis, ×8 along e, ×7 along s. Their union (depth 2: 228 + 309 + 419
+rules → 452 after cross-minimalization, a 261-state DFA) certifies a tail clean
+in *all three* extension directions; the traversal pass rate under the union
+filter is 0.461 (vs 0.713 for ×9 alone), and escaping tails remain plentiful.
+Beyond the union there are **triple-fatal windows** — 5,748 minimal words
+(e.g. `112386`) certifying that P·7, P·8, *and* P·9 all contain zeros, i.e. the
+candidate is a one-step dead end in every direction. 58.3% of zeroless SEN
+products ≤ 40 digits contain one. (Scope: this kills the three immediate
+lattice neighbors, not the cone recursively.)
+
 ## 3. The antidictionary tower: how death rules grow
 
 Multiplication by 9 is a finite-state transducer (carry ∈ 0..8 is the state), so
@@ -117,6 +161,21 @@ these are sound under-approximations):
   question is whether the arithmetic orbit {2^a 3^b 7^c} can live in the
   shrinking core — the same shape as Furstenberg ×2×3 and Erdős's
   ternary-digits-of-2^n problems.
+
+**The tower is mechanically extensible without bound.** The `rulegen` binary
+streams antidictionaries of increasing depth for any multiplier set under a
+time budget. Measured tiers (all confirming ℓ_t = t + 2):
+
+| depth t | ×7 rules | ×8 rules | ×9 rules | max len | tier time |
+|---------|----------|----------|----------|---------|-----------|
+| 1       | 42       | 52       | 63       | 3       | ms        |
+| 2       | 228      | 309      | 419      | 4       | ms        |
+| 3       | 1,017    | 1,673    | 2,321    | 5       | 0.7 s     |
+| 4       | 4,140    | 7,448    | 10,821   | 6       | 14 s      |
+
+Growth is ~4.7× per depth (cost ~9× per depth — one more digit of light cone).
+Rule generation never exhausts; only certification *density* saturates, since
+λ_t is bounded below by each map's survivor core.
 
 The minimal DFAs are tiny: S₁ = 23 states, S₂ = 144 states — "certified alive
 for 2 steps" is a single streaming pass.
@@ -167,6 +226,10 @@ native bigints and independently regenerated rules.
 | 10,000         | 64   | 0.7129         | 0.7132           | 47 min    |
 | 100,000        | 8    | 0.7135         | 0.7132           | 4.4 h     |
 
+(These runs used the ×9-only filter; under the stricter ×7/×8/×9 union filter —
+now the default — the depth-200 rate is 0.4610, again matching the union
+language's growth rate, with escaping tails still plentiful.)
+
 The arithmetic family 2^a·3^b·7^c passes the combinatorial escape filter at
 *exactly* the uniform-random rate, at every depth tested — across four orders of
 magnitude. Deepest witnesses: 100,000-digit zeroless tails escaping all depth-2
@@ -215,12 +278,15 @@ persistence 11, and nothing exceeds it.
 |------|----------|
 | `scratch/rule_growth.py` | death-rule generation, antidictionary tower, subshift growth rates |
 | `scratch/survivor_dfa.py` | rule→regex/DFA compilation, escapee census, survivor sampling |
-| `scratch/joint_traversal/src/main.rs` | RTL lifting search (`[depth] [beam] [seed] [rule_depth] [combo_k]`) |
+| `scratch/joint_traversal/src/lib.rs` | multiplier-parametric rule generation, union minimalization, DFA compiler |
+| `scratch/joint_traversal/src/main.rs` | RTL lifting search (`[depth] [beam] [seed] [rule_depth] [combo_k] [multipliers]`) |
 | `scratch/joint_traversal/src/bin/sweep.rs` | exhaustive canonical sweep (`[max_digits]`) |
+| `scratch/joint_traversal/src/bin/rulegen.rs` | open-ended antidictionary streamer (`[multipliers] [budget_secs]`) |
 
 Build with `cargo build --release` in `scratch/joint_traversal/`. Reproduce the
-headline runs with `joint-traversal 200 40000 1 2`, `joint-traversal 100000 8 1
-2 25`, and `sweep 100`.
+headline runs with `joint-traversal 200 40000 1 2` (×7/×8/×9 union filter is
+the default; pass `9` as the sixth argument for the historical ×9-only rates),
+`joint-traversal 100000 8 1 2 25`, `sweep 100`, and `rulegen 789 120`.
 
 ## 8. Open directions
 

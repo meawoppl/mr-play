@@ -1,3 +1,4 @@
 target/
 *.log
 witness_*.txt
+rules_m*.txt

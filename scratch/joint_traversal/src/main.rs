@@ -1,147 +1,30 @@
 //! Joint traversal: hunt for exponent triples (s, e, n) whose product
 //! 7^s * 8^e * 9^n ends in a digit tail that escapes the death rules.
 //!
-//! Self-contained: first generates the death-rule antidictionary (minimal
+//! Self-contained: first generates the death-rule antidictionaries (minimal
 //! digit windows certified to produce a 0 within `rule_depth` applications of
-//! x9, quantified over all carries), compiles it to a DFA, then runs the
-//! right-to-left lifting search. A frontier node is a residue class (s, e, n)
-//! mod D_j with D_j = 4 * 5^(j-1); given 2-saturation (3e >= depth) the class
-//! determines the product's last j digits. Each level refines every class
-//! 125-fold (5 shifts per exponent), computes the newly determined digit, and
-//! keeps only children whose digit is nonzero and whose DFA state stays
-//! alive. Values and exponents are GMP integers (rug), values reduced mod
-//! 10^depth, so deep runs get FFT-grade multiplication. Level expansion fans
-//! out across cores with rayon; children are collected as compact
-//! (parent, combo, state) refs and only materialized into full nodes after
-//! beam selection. Witnesses are dumped in full to witness_<depth>.txt.
+//! each configured multiplier, quantified over all carries), unions them into
+//! one DFA, then runs the right-to-left lifting search. With the default
+//! multiplier set "789" a surviving tail keeps all three lattice directions
+//! certificate-free: no window dooms the product under future x7, x8, or x9
+//! extensions. A frontier node is a residue class (s, e, n) mod D_j with
+//! D_j = 4 * 5^(j-1); given 2-saturation (3e >= depth) the class determines
+//! the product's last j digits. Each level refines every class 125-fold (5
+//! shifts per exponent), computes the newly determined digit, and keeps only
+//! children whose digit is nonzero and whose DFA state stays alive. Values
+//! and exponents are GMP integers (rug), values reduced mod 10^depth, so deep
+//! runs get FFT-grade multiplication. Level expansion fans out across cores
+//! with rayon; children are collected as compact (parent, combo, state) refs
+//! and only materialized into full nodes after beam selection. Witnesses are
+//! dumped in full to witness_<depth>.txt.
 //!
-//! Usage: joint-traversal [tail_depth=200] [beam=40000] [seed=1] [rule_depth=2]
+//! Usage: joint-traversal [tail_depth=200] [beam=40000] [seed=1]
+//!                        [rule_depth=2] [combo_k=125] [multipliers=789]
 
+use joint_traversal::{build_dfa, union_rules, Dfa};
 use rayon::prelude::*;
 use rug::Integer;
-use std::collections::{HashMap, HashSet};
-
-// ---------------------------------------------------------------- death rules
-
-/// Certain output digits of a window under x9 given the carry entering it.
-/// Words are least-significant-digit first throughout.
-fn outs(w: &[u8], carry_in: u8) -> Vec<u8> {
-    let mut c = carry_in;
-    w.iter()
-        .map(|&d| {
-            let t = 9 * d + c;
-            c = t / 10;
-            t % 10
-        })
-        .collect()
-}
-
-/// True if every embedding of `w` yields a 0 digit within `depth` x9 steps,
-/// for every possible carry entering the window at every level (conservative).
-fn dies_within(w: &[u8], depth: u32) -> bool {
-    for c in 0..9 {
-        let o = outs(w, c);
-        if o.contains(&0) {
-            continue;
-        }
-        if depth == 1 || !dies_within(&o, depth - 1) {
-            return false;
-        }
-    }
-    true
-}
-
-fn has_known_factor(w: &[u8], known: &HashSet<Vec<u8>>, max_rule_len: usize) -> bool {
-    for i in 0..w.len() {
-        for j in i + 1..=(i + max_rule_len).min(w.len()) {
-            if known.contains(&w[i..j]) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Minimal forbidden factors (antidictionary) over zeroless digits 1..=9.
-/// Light cone gives max rule length depth + 2; we search one further as margin.
-fn minimal_death_words(depth: u32) -> Vec<Vec<u8>> {
-    let maxlen = depth as usize + 3;
-    let mut found: Vec<Vec<u8>> = Vec::new();
-    let mut known: HashSet<Vec<u8>> = HashSet::new();
-    for len in 1..=maxlen {
-        let mut w = vec![1u8; len];
-        loop {
-            if !has_known_factor(&w, &known, len - 1) && dies_within(&w, depth) {
-                known.insert(w.clone());
-                found.push(w.clone());
-            }
-            let mut pos = 0;
-            loop {
-                if pos == len {
-                    break;
-                }
-                if w[pos] < 9 {
-                    w[pos] += 1;
-                    break;
-                }
-                w[pos] = 1;
-                pos += 1;
-            }
-            if pos == len {
-                break;
-            }
-        }
-    }
-    found
-}
-
-// ------------------------------------------------------------------ tail DFA
-
-/// DFA scanning tail digits low-to-high. Rules are stored low-first, which is
-/// exactly the reversed (right-to-left) orientation this scan needs.
-struct Dfa {
-    delta: Vec<[u32; 9]>, // indexed by digit-1 for digits 1..=9
-    dead: u32,
-}
-
-fn build_dfa(rules: &[Vec<u8>]) -> Dfa {
-    let ruleset: HashSet<&[u8]> = rules.iter().map(|r| r.as_slice()).collect();
-    let mut prefixes: HashSet<Vec<u8>> = HashSet::new();
-    prefixes.insert(Vec::new());
-    for r in rules {
-        for i in 1..r.len() {
-            prefixes.insert(r[..i].to_vec());
-        }
-    }
-    let mut states: Vec<Vec<u8>> = prefixes.iter().cloned().collect();
-    states.sort_by_key(|s| (s.len(), s.clone()));
-    let index: HashMap<&[u8], u32> = states
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.as_slice(), i as u32))
-        .collect();
-    let dead = states.len() as u32;
-
-    let delta = states
-        .iter()
-        .map(|s| {
-            let mut row = [dead; 9];
-            for (di, row_entry) in row.iter_mut().enumerate() {
-                let mut t = s.clone();
-                t.push(di as u8 + 1);
-                if (0..t.len()).any(|i| ruleset.contains(&t[i..])) {
-                    continue; // completes a death rule
-                }
-                let hit = (0..=t.len()).find(|&i| prefixes.contains(&t[i..])).unwrap();
-                *row_entry = index[&t[hit..]];
-            }
-            row
-        })
-        .collect();
-    Dfa { delta, dead }
-}
-
-// ------------------------------------------------------------------ search
+use std::collections::HashSet;
 
 #[derive(Clone)]
 struct Node {
@@ -231,15 +114,25 @@ fn main() {
     let rule_depth: u32 = args.get(4).map_or(2, |a| a.parse().unwrap());
     // lifts sampled per node per level (125 = exhaustive); deep runs want ~25
     let combo_k: usize = args.get(5).map_or(125, |a| a.parse().unwrap());
+    // which single-digit multipliers contribute death rules to the DFA
+    let multipliers: Vec<u32> = args
+        .get(6)
+        .map_or("789", |a| a.as_str())
+        .bytes()
+        .map(|b| (b - b'0') as u32)
+        .collect();
     assert!(depth >= 2 && combo_k >= 1 && combo_k <= 125);
+    assert!(multipliers.iter().all(|&m| (2..=9).contains(&m)));
 
     let t0 = std::time::Instant::now();
-    let rules = minimal_death_words(rule_depth);
+    let (per_m, rules) = union_rules(rule_depth, &multipliers);
     let dfa = build_dfa(&rules);
+    let per_m_str: Vec<String> = per_m.iter().map(|(m, c)| format!("x{}={}", m, c)).collect();
     println!(
-        "generated {} minimal death rules (depth {}, max len {}) in {:.2?}; DFA {} states + dead",
-        rules.len(),
+        "death rules (depth {}): {} -> union {} minimal (max len {}) in {:.2?}; DFA {} states + dead",
         rule_depth,
+        per_m_str.join(" "),
+        rules.len(),
         rules.iter().map(|r| r.len()).max().unwrap_or(0),
         t0.elapsed(),
         dfa.delta.len(),
@@ -316,6 +209,7 @@ fn main() {
         };
         let (p7, (p8, p9)) =
             rayon::join(|| chain(&x7), || rayon::join(|| chain(&x8), || chain(&x9)));
+
         // exhaustive lifts at combo_k = 125; otherwise a per-level random sample
         let mut lift_ids: Vec<usize> = (0..125).collect();
         if combo_k < 125 {
